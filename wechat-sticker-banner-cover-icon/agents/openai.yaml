@@ -1,0 +1,4 @@
+interface:
+  display_name: "微信表情横-封-图标制作"
+  short_description: "制作微信表情配套物料，并检查透明封面/图标的深色模式可读性"
+  default_prompt: "使用 $wechat-sticker-banner-cover-icon 根据我的表情参考图制作五种配套图片，确保透明封面和图标在深色模式下可辨，并撰写专辑介绍和赞赏引导语。"
