@@ -1,14 +1,14 @@
 # WeChat Sticker Skills / 微信表情 Skills
 
-Codex skills for creating WeChat sticker packs and platform-ready sticker assets.
+AI agent skills for creating WeChat sticker packs and platform-ready sticker assets.
 
-这是一组用于制作微信表情包的 Codex Skills，覆盖表情生成、透明背景处理、微信开放平台配套物料制作、尺寸压缩校验，以及浅色/深色模式下的可读性检查。
+这是一组用于制作微信表情包的 AI Agent Skills，覆盖表情生成、透明背景处理、微信开放平台配套物料制作、尺寸压缩校验，以及浅色/深色模式下的可读性检查。当前以 SKILL.md 结构组织，可被支持该结构的 agent 直接使用，也可以被其他 agent 作为流程说明和脚本资源复用。
 
 ## 中文说明
 
 ### 这个仓库有什么
 
-本仓库包含两个 Codex Skill：
+本仓库包含两个 agent skill：
 
 - `wechat-sticker-transparent-240`
 - `wechat-sticker-banner-cover-icon`
@@ -62,7 +62,7 @@ Codex skills for creating WeChat sticker packs and platform-ready sticker assets
 
 ### 安装方法
 
-把两个 skill 文件夹复制到你的 Codex skills 目录：
+如果你的 agent 环境支持 `SKILL.md` 风格的本地 skills，可以把两个 skill 文件夹复制到对应的 skills 目录。以 `~/.codex/skills` 为例：
 
 ```bash
 mkdir -p ~/.codex/skills
@@ -78,11 +78,11 @@ cp -R wechat-sticker-transparent-240 "$CODEX_HOME/skills/"
 cp -R wechat-sticker-banner-cover-icon "$CODEX_HOME/skills/"
 ```
 
-安装后，重启 Codex，或在支持的环境里重新加载 skills。
+安装后，重启你的 agent 应用，或在支持的环境里重新加载 skills。
 
 ### 使用方式
 
-安装完成后，在 Codex 对话里直接点名 skill：
+安装完成后，在支持 skills 的 agent 对话里直接点名 skill：
 
 ```text
 [$wechat-sticker-transparent-240] 生成一套 16 张沙雕日常反应表情，输出透明 PNG。
@@ -92,7 +92,7 @@ cp -R wechat-sticker-banner-cover-icon "$CODEX_HOME/skills/"
 [$wechat-sticker-banner-cover-icon] 基于这套表情生成横幅、封面、图标、赞赏引导图和赞赏致谢图。
 ```
 
-也可以直接说需求，Codex 会根据描述触发对应 skill：
+也可以直接说需求，让支持 skill 触发的 agent 根据描述调用对应 skill：
 
 ```text
 这套微信表情在黑夜模式下看不清，帮我做一个可上架的修正版。
@@ -135,7 +135,7 @@ wechat-sticker-skills/
 
 ### What This Repository Contains
 
-This repository contains two Codex skills for creating WeChat sticker packs:
+This repository contains two AI agent skills for creating WeChat sticker packs:
 
 - `wechat-sticker-transparent-240`
 - `wechat-sticker-banner-cover-icon`
@@ -189,7 +189,7 @@ Use $wechat-sticker-banner-cover-icon to create the banner, cover, chat icon, ap
 
 ### Installation
 
-Copy both skill folders into your Codex skills directory:
+If your agent environment supports local `SKILL.md`-style skills, copy both skill folders into its skills directory. For example, with `~/.codex/skills`:
 
 ```bash
 mkdir -p ~/.codex/skills
@@ -205,11 +205,11 @@ cp -R wechat-sticker-transparent-240 "$CODEX_HOME/skills/"
 cp -R wechat-sticker-banner-cover-icon "$CODEX_HOME/skills/"
 ```
 
-Restart Codex, or reload skills if your environment supports it.
+Restart your agent app, or reload skills if your environment supports it.
 
 ### Usage
 
-After installation, mention the skill in a Codex conversation:
+After installation, mention the skill in an agent conversation that supports skill invocation:
 
 ```text
 [$wechat-sticker-transparent-240] Generate a 16-image WeChat sticker pack and export transparent PNGs.
