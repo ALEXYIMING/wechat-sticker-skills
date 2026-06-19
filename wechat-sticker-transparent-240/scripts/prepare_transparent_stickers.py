@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove a flat chroma background and make 240px transparent stickers."""
+"""Remove a flat chroma background and make transparent sticker sizes."""
 
 from __future__ import annotations
 
@@ -10,9 +10,6 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
-
-
-OUTPUT_SIZE = 240
 
 
 def image_has_transparency(image: Image.Image) -> bool:
@@ -117,8 +114,19 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("inputs", nargs="+", type=Path, help="Input PNG files.")
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument(
+        "--sizes",
+        nargs="+",
+        type=int,
+        default=[240],
+        help="Output square sizes. Default: 240. Example: --sizes 240 500",
+    )
     parser.add_argument("--edge-contract", type=int, choices=range(0, 5), default=0)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if any(size <= 0 for size in args.sizes):
+        parser.error("all sizes must be positive integers")
+    args.sizes = list(dict.fromkeys(args.sizes))
+    return args
 
 
 def main() -> None:
@@ -126,15 +134,21 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for source in args.inputs:
-        suffix = "" if source.stem.endswith("-240") else "-240"
-        output = args.out_dir / f"{source.stem}{suffix}.png"
-        prepare(source, output, OUTPUT_SIZE, args.edge_contract)
-        image = Image.open(output).convert("RGBA")
-        visible_bbox = image.getchannel("A").getbbox()
-        print(
-            f"{output} | {image.width}x{image.height} | "
-            f"mode=RGBA | alpha_bbox={visible_bbox}"
-        )
+        for size in args.sizes:
+            stem = source.stem
+            for known_size in (240, 500):
+                suffix = f"-{known_size}"
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+                    break
+            output = args.out_dir / f"{stem}-{size}.png"
+            prepare(source, output, size, args.edge_contract)
+            image = Image.open(output).convert("RGBA")
+            visible_bbox = image.getchannel("A").getbbox()
+            print(
+                f"{output} | {image.width}x{image.height} | "
+                f"mode=RGBA | alpha_bbox={visible_bbox}"
+            )
 
 
 if __name__ == "__main__":
