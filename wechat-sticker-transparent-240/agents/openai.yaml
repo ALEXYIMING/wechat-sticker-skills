@@ -1,4 +1,4 @@
 interface:
   display_name: "微信表情透明 240"
-  short_description: "生成微信表情并输出兼顾浅色/深色模式的240透明PNG"
-  default_prompt: "使用 $wechat-sticker-transparent-240 生成这套表情，并在生图后保留文字和画面特效，输出兼顾浅色/深色模式可读性的 240x240 透明 PNG。"
+  short_description: "生成240/500透明表情，并在明确确认后处理视频与GIF"
+  default_prompt: "使用 $wechat-sticker-transparent-240 生成这套微信表情的 240/500 透明 PNG 和动画提示词；静态完成后停下，等我明确确认再生成付费视频。"
