@@ -201,6 +201,78 @@ def clean_dark_edge_halo(
     return result
 
 
+def remove_enclosed_dark_blocks(
+    distance: np.ndarray,
+    seed_threshold: float,
+    top_limit: int = 80,
+    right_limit: int = 180,
+    min_area: int = 40,
+    max_area: int = 220,
+    max_width: int = 20,
+    max_height: int = 26,
+) -> np.ndarray:
+    """Find small enclosed dark background blocks in the top reaction area."""
+    height, width = distance.shape
+    candidate = distance <= seed_threshold
+    visited = np.zeros_like(candidate)
+    target = np.zeros_like(candidate)
+    for start_y in range(min(top_limit, height)):
+        for start_x in range(width):
+            if not candidate[start_y, start_x] or visited[start_y, start_x]:
+                continue
+            queue: deque[tuple[int, int]] = deque([(start_y, start_x)])
+            visited[start_y, start_x] = True
+            points: list[tuple[int, int]] = []
+            min_x = max_x = start_x
+            min_y = max_y = start_y
+            touches_edge = False
+            while queue:
+                y, x = queue.popleft()
+                points.append((y, x))
+                min_x = min(min_x, x)
+                max_x = max(max_x, x)
+                min_y = min(min_y, y)
+                max_y = max(max_y, y)
+                if x in (0, width - 1) or y in (0, height - 1):
+                    touches_edge = True
+                for next_y, next_x in (
+                    (y - 1, x),
+                    (y + 1, x),
+                    (y, x - 1),
+                    (y, x + 1),
+                ):
+                    if (
+                        0 <= next_y < height
+                        and 0 <= next_x < width
+                        and next_y < top_limit
+                        and candidate[next_y, next_x]
+                        and not visited[next_y, next_x]
+                    ):
+                        visited[next_y, next_x] = True
+                        queue.append((next_y, next_x))
+            area = len(points)
+            component_width = max_x - min_x + 1
+            component_height = max_y - min_y + 1
+            if (
+                not touches_edge
+                and min_area <= area <= max_area
+                and component_width <= max_width
+                and component_height <= max_height
+                and max_x < right_limit
+                and max_y < top_limit
+            ):
+                for y, x in points:
+                    target[y, x] = True
+
+    # Include one anti-aliased dark pixel around the seed, but never eat the
+    # neighboring white outline or any other non-dark foreground detail.
+    expanded = Image.fromarray(
+        np.where(target, 255, 0).astype(np.uint8),
+        "L",
+    ).filter(ImageFilter.MaxFilter(3))
+    return (np.asarray(expanded) > 0) & (distance <= seed_threshold + 80.0)
+
+
 def extract_frames(
     video: Path,
     frame_root: Path,
@@ -214,6 +286,7 @@ def extract_frames(
     unmatte: bool,
     edge_clean_threshold: float,
     edge_clean_passes: int,
+    remove_dark_blocks: bool,
 ) -> int:
     raw_dir = frame_root / "原始帧"
     alpha_dir = frame_root / "透明帧"
@@ -247,13 +320,18 @@ def extract_frames(
     raw_frames = sorted(raw_dir.glob("原始帧-*.png"))
     for index, source in enumerate(raw_frames, 1):
         rgb = np.asarray(Image.open(source).convert("RGB"))
-        background, distance, _ = edge_background(rgb)
+        background, distance, background_threshold = edge_background(rgb)
         if edge_clean_threshold > 0:
             background = clean_dark_edge_halo(
                 background,
                 distance,
                 edge_clean_threshold,
                 edge_clean_passes,
+            )
+        if remove_dark_blocks:
+            background |= remove_enclosed_dark_blocks(
+                distance,
+                background_threshold,
             )
         if protection is not None:
             current_protection = dynamic_foreground_protection(distance)
@@ -432,6 +510,12 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Number of one-pixel dark-edge cleanup passes.",
     )
+    parser.add_argument(
+        "--remove-enclosed-dark-blocks",
+        action="append",
+        default=[],
+        help="Video stem whose small enclosed dark blocks in the top reaction area should be removed.",
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
@@ -474,6 +558,7 @@ def main() -> None:
                     args.unmatte,
                     args.edge_clean_threshold,
                     args.edge_clean_passes,
+                    label in args.remove_enclosed_dark_blocks,
                 )
                 current_fps = fps
             encode(

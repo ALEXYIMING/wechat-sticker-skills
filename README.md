@@ -128,7 +128,7 @@ wechat-sticker-skills/
 
 - 这些 skills 默认使用绿幕/纯色键控图，再本地去背景。
 - 原始图和最终透明 PNG 应分目录保存，避免覆盖。
-- 脚本会处理尺寸、Alpha、压缩和基础校验；已有 MP4 转 GIF 时默认逐帧只移除四边连通背景，最后做 1px 内缩和约 1px 羽化，不用静态参考图全局删动态前景。
+- 脚本会处理尺寸、Alpha、压缩和基础校验；已有 MP4 转 GIF 时默认逐帧只移除四边连通背景，最后做 1px 内缩和约 1px 羽化，不用静态参考图全局删动态前景；只有目视确认后才可按指定编号局部清理小型封闭黑块。
 - 文字准确性、角色一致性、深色模式观感仍需要人工目视复核。
 
 ## English
@@ -240,6 +240,6 @@ These skills now follow this rule:
 
 - These skills use chroma-key background removal instead of assuming transparent generation is reliable.
 - Source images and final transparent images should be saved separately.
-- For supplied MP4-to-GIF conversion, remove only edge-connected background per frame, then apply a one-pixel contraction and approximately one-pixel feather after the final crop; do not use a static reference as a global mask for moving foreground.
+- For supplied MP4-to-GIF conversion, remove only edge-connected background per frame, then apply a one-pixel contraction and approximately one-pixel feather after the final crop; do not use a static reference as a global mask for moving foreground. Small enclosed dark blocks may be cleaned only by an explicitly selected label after visual confirmation.
 - Bundled scripts handle resizing, alpha validation, compression, and basic file checks.
 - Human review is still required for text accuracy, character consistency, and dark mode readability.
