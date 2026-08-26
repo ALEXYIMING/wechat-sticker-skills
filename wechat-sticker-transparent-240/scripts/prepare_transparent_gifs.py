@@ -130,6 +130,77 @@ def find_reference(reference_dir: Path | None, label: str) -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
+def feather_alpha(
+    background: np.ndarray,
+    edge_contract: int,
+    edge_feather: float,
+) -> np.ndarray:
+    """Create a softened alpha matte from a binary edge-connected mask."""
+    alpha = Image.fromarray(
+        np.where(background, 0, 255).astype(np.uint8),
+        "L",
+    )
+    for _ in range(max(0, edge_contract)):
+        alpha = alpha.filter(ImageFilter.MinFilter(3))
+    if edge_feather > 0:
+        alpha = alpha.filter(ImageFilter.GaussianBlur(radius=edge_feather))
+    result = np.asarray(alpha).copy()
+    # Keep the anti-aliased matte from creating a one-pixel canvas-edge halo.
+    result[[0, -1], :] = 0
+    result[:, [0, -1]] = 0
+    return result
+
+
+def unmatte_against_key(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    key: np.ndarray,
+) -> np.ndarray:
+    """Reduce dark/light background contamination in softened edge pixels."""
+    alpha_f = alpha.astype(np.float32) / 255.0
+    key_f = key.reshape(1, 1, 3).astype(np.float32)
+    denominator = np.maximum(alpha_f[:, :, None], 0.08)
+    recovered = (
+        rgb.astype(np.float32) - (1.0 - alpha_f[:, :, None]) * key_f
+    ) / denominator
+    partial = (alpha_f > 0.08) & (alpha_f < 0.999)
+    result = np.where(partial[:, :, None], recovered, rgb.astype(np.float32))
+    result[alpha == 0] = 255.0
+    return np.clip(result, 0, 255).astype(np.uint8)
+
+
+def dynamic_foreground_protection(
+    distance: np.ndarray,
+    radius: int = 3,
+) -> np.ndarray:
+    """Protect current-frame details near non-background colors."""
+    protection = distance > 115.0
+    size = radius * 2 + 1
+    expanded = Image.fromarray(
+        np.where(protection, 255, 0).astype(np.uint8),
+        "L",
+    ).filter(ImageFilter.MaxFilter(size))
+    return np.asarray(expanded) > 0
+
+
+def clean_dark_edge_halo(
+    background: np.ndarray,
+    distance: np.ndarray,
+    threshold: float,
+    passes: int,
+) -> np.ndarray:
+    """Remove only dark pixels immediately adjacent to transparent background."""
+    result = background.copy()
+    for _ in range(max(0, passes)):
+        adjacent = Image.fromarray(
+            np.where(result, 255, 0).astype(np.uint8),
+            "L",
+        ).filter(ImageFilter.MaxFilter(3))
+        near_background = np.asarray(adjacent) > 0
+        result |= (~result) & near_background & (distance <= threshold)
+    return result
+
+
 def extract_frames(
     video: Path,
     frame_root: Path,
@@ -137,6 +208,12 @@ def extract_frames(
     size: int,
     reference: Path | None,
     remove_enclosed: bool,
+    edge_contract: int,
+    edge_feather: float,
+    duration: float,
+    unmatte: bool,
+    edge_clean_threshold: float,
+    edge_clean_passes: int,
 ) -> int:
     raw_dir = frame_root / "原始帧"
     alpha_dir = frame_root / "透明帧"
@@ -154,6 +231,8 @@ def extract_frames(
             "-y",
             "-i",
             str(video),
+            "-t",
+            str(duration),
             "-vf",
             f"fps={fps},scale={size}:{size}:flags=lanczos",
             str(raw_dir / "原始帧-%03d.png"),
@@ -169,11 +248,33 @@ def extract_frames(
     for index, source in enumerate(raw_frames, 1):
         rgb = np.asarray(Image.open(source).convert("RGB"))
         background, distance, _ = edge_background(rgb)
+        if edge_clean_threshold > 0:
+            background = clean_dark_edge_halo(
+                background,
+                distance,
+                edge_clean_threshold,
+                edge_clean_passes,
+            )
         if protection is not None:
-            background |= (distance <= 115.0) & ~protection
-        rgba = np.dstack(
-            (rgb, np.where(background, 0, 255).astype(np.uint8))
+            current_protection = dynamic_foreground_protection(distance)
+            current_protection |= protection
+            background |= (distance <= 115.0) & ~current_protection
+        border = np.concatenate(
+            (
+                rgb[:4].reshape(-1, 3),
+                rgb[-4:].reshape(-1, 3),
+                rgb[:, :4].reshape(-1, 3),
+                rgb[:, -4:].reshape(-1, 3),
+            )
         )
+        key = np.median(border, axis=0).astype(np.float32)
+        alpha = feather_alpha(background, edge_contract, edge_feather)
+        if unmatte:
+            rgb = unmatte_against_key(rgb, alpha, key)
+        else:
+            rgb = rgb.copy()
+            rgb[alpha == 0] = 255
+        rgba = np.dstack((rgb, alpha))
         Image.fromarray(rgba, "RGBA").save(
             alpha_dir / f"透明帧-{index:03d}.png",
             optimize=True,
@@ -234,11 +335,22 @@ def inspect_gif(path: Path) -> dict:
     initial = dict(image.info)
     durations: list[int] = []
     transparent_frames = 0
+    empty_frames = 0
+    edge_touch_frames = 0
     for index in range(image.n_frames):
         image.seek(index)
         durations.append(int(image.info.get("duration", 0)))
-        if image.convert("RGBA").getchannel("A").getextrema()[0] == 0:
+        alpha = image.convert("RGBA").getchannel("A")
+        if alpha.getextrema()[0] == 0:
             transparent_frames += 1
+        if alpha.getextrema()[1] == 0:
+            empty_frames += 1
+        pixels = alpha.load()
+        width, height = alpha.size
+        if any(pixels[x, y] > 0 for x in range(width) for y in (0, height - 1)) or any(
+            pixels[x, y] > 0 for y in range(height) for x in (0, width - 1)
+        ):
+            edge_touch_frames += 1
     return {
         "size": list(image.size),
         "frames": image.n_frames,
@@ -246,6 +358,8 @@ def inspect_gif(path: Path) -> dict:
         "loop": initial.get("loop"),
         "transparency": initial.get("transparency"),
         "transparent_frames": transparent_frames,
+        "empty_frames": empty_frames,
+        "edge_touch_frames": edge_touch_frames,
         "bytes": path.stat().st_size,
     }
 
@@ -259,6 +373,10 @@ def verify(info: dict, size: int, max_bytes: int) -> None:
         raise ValueError("GIF has no transparent color index")
     if info["transparent_frames"] != info["frames"]:
         raise ValueError("one or more frames have no transparent pixels")
+    if info["empty_frames"]:
+        raise ValueError("one or more frames are empty")
+    if info["edge_touch_frames"]:
+        raise ValueError("one or more frames touch the canvas edge")
     if info["bytes"] >= max_bytes:
         raise ValueError("GIF exceeds byte limit")
     if not 3900 <= info["duration_ms"] <= 4200:
@@ -279,6 +397,41 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--size", type=int, default=240)
     parser.add_argument("--max-bytes", type=int, default=500_000)
+    parser.add_argument(
+        "--edge-contract",
+        type=int,
+        default=1,
+        help="Shrink the visible matte by this many pixels before feathering (default: 1).",
+    )
+    parser.add_argument(
+        "--edge-feather",
+        type=float,
+        default=1.0,
+        help="Gaussian feather radius in output pixels (default: 1.0).",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=4.0,
+        help="Maximum source duration to convert, in seconds.",
+    )
+    parser.add_argument(
+        "--unmatte",
+        action="store_true",
+        help="Recover foreground colors against the sampled key; off by default to preserve source pixels.",
+    )
+    parser.add_argument(
+        "--edge-clean-threshold",
+        type=float,
+        default=100.0,
+        help="Remove only near-key pixels adjacent to the transparent edge (default: 100).",
+    )
+    parser.add_argument(
+        "--edge-clean-passes",
+        type=int,
+        default=1,
+        help="Number of one-pixel dark-edge cleanup passes.",
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
@@ -315,6 +468,12 @@ def main() -> None:
                     args.size,
                     reference,
                     label in args.remove_enclosed,
+                    args.edge_contract,
+                    args.edge_feather,
+                    args.duration,
+                    args.unmatte,
+                    args.edge_clean_threshold,
+                    args.edge_clean_passes,
                 )
                 current_fps = fps
             encode(
