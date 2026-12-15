@@ -2,26 +2,45 @@
 
 两个可独立安装的 Agent 技能，分别负责聊天表情和上架配套。脚本只在本地处理已有素材。绘制新图需要宿主提供生图能力，安装本仓库不会提交生成任务、上传素材或调用付费服务。
 
+## 一键安装
+
+**发给 Agent 安装**。把下面整段复制到支持文件操作的 Agent 对话框里。
+
+```text
+请从 https://github.com/ALEXYIMING/wechat-sticker-skills 安装微信表情技能。
+选择两个子目录 wechat-sticker-transparent-240 和 wechat-sticker-banner-cover-icon，安装到当前 Agent 的用户级技能目录。
+同名版本先核对，保留本地修改。检查 SKILL.md、脚本和依赖，告诉我安装路径和用法。只做安装检查，不生成图片或视频。
+```
+
+**终端安装**需要 Git 和带 npx 的 Node.js。按工具选一条即可，命令会安装到用户目录并自动确认。已有同名技能请先备份本地修改。
+
+**Codex**
+
+```sh
+npx -y skills add ALEXYIMING/wechat-sticker-skills -g -a codex -y
+```
+
+**Claude Code**
+
+```sh
+npx -y skills add ALEXYIMING/wechat-sticker-skills -g -a claude-code -y
+```
+
+成功时会列出 2 个技能。新开对话，发送「请检查 `$wechat-sticker-transparent-240` 和 `$wechat-sticker-banner-cover-icon` 的脚本是否可用，先不出图。」未识别时重启 Agent 后再试。
+
+想只装一个技能、一次装齐四个技能或不用 Node.js，请看[安装指南](INSTALL.md)。
+
+## 选用技能
+
 | 需要什么 | 使用哪个技能 | 主要产物 |
 |---|---|---|
 | 按角色参考逐张制作、续作、补图，或只做去底 | [微信表情透明 240](wechat-sticker-transparent-240/SKILL.md) | 240 和 500 透明 PNG、浅深底预览、逐图检查记录 |
 | 固定字幕、姿势图集合成、已有视频转 GIF | [动画与验收](wechat-sticker-transparent-240/references/layered-gif-workflow.md) | 独立文字层、透明 GIF、逐帧预览与播放页 |
 | 专辑上架、补件、只换图标或只写文案 | [微信表情上架配套](wechat-sticker-banner-cover-icon/SKILL.md) | 横幅、封面、50 像素图标、赞赏引导和致谢、专辑介绍及赞赏语 |
 
-## 安装
+## 脚本依赖
 
-从仓库根目录复制需要的完整技能目录，保留各自的 `scripts/`、`agents/` 和参考文件。两份 `sticker_matte.py` 内容相同，保证单独安装也能运行。以下是首次安装示例。更新前请核对已有目录和本地修改。
-
-```sh
-skills_dir="${CODEX_HOME:-$HOME/.codex}/skills"
-mkdir -p "$skills_dir"
-cp -R wechat-sticker-transparent-240 "$skills_dir/"
-cp -R wechat-sticker-banner-cover-icon "$skills_dir/"
-```
-
-重新加载技能或重启宿主。其他支持 `SKILL.md` 的工具可以按各自的目录约定安装。仅想运行脚本时可在仓库根目录直接使用下方命令。
-
-在 Python 3 环境中安装所需依赖。静态 PNG 和上架配图只需 Pillow。分层文字和动画还需 NumPy。视频解码可选 OpenCV，或同时安装 FFmpeg 与支持有损压缩的 gifsicle。九宫格视频拆分需要 OpenCV。
+安装技能和运行导出脚本是两步。请在运行脚本的 Python 3 虚拟环境中按需安装依赖。静态 PNG 和上架配图只需 Pillow。分层文字和动画还需 NumPy。视频解码可选 OpenCV，或同时安装 FFmpeg 与支持有损压缩的 gifsicle。九宫格视频拆分需要 OpenCV。
 
 ```sh
 python3 -m pip install "Pillow>=9.1"
@@ -37,7 +56,7 @@ python3 -m pip install numpy opencv-python-headless
 
 ## 使用现有文件
 
-以下示例从仓库根目录运行。替换成自己的原图路径，每次使用新输出目录。
+以下示例从仓库根目录运行。通过 npx 安装后，从对应的技能目录运行时，去掉命令中 `scripts/` 前的技能目录名。替换成自己的原图路径，每次使用新输出目录。
 
 ```sh
 python3 wechat-sticker-transparent-240/scripts/prepare_transparent_stickers.py \
@@ -60,7 +79,11 @@ python3 wechat-sticker-transparent-240/scripts/sticker_animation.py review \
 
 ## English
 
-Install either or both complete skill directories into your agent's skills folder. The first shell block shows an example for Codex, including a custom `CODEX_HOME`. Reload the agent after installation. The local scripts work offline. Image generation depends on the host's actual tools and permissions.
+### Quick install
+
+Use the **Codex** or **Claude Code** command above for a first-time user installation. It requires Git and Node.js with npx. Choose one command, back up any edits to existing skills first, and start a fresh chat after installation. See the [installation guide](INSTALL.md) for project scope, dependency checks and manual setup.
+
+The local scripts work offline. Image generation depends on the host’s actual tools and permissions.
 
 - **Individual stickers** — `Use $wechat-sticker-transparent-240 to make four text-free stickers from this character reference. Export 240 and 500 px PNGs and review both light and dark backgrounds.` Use native transparency when available. The default matte protects enclosed details. The optional `--remove-enclosed-for STEM` applies only to the named green or magenta screen source after visual inspection.
 - **Animation** — `Use $wechat-sticker-transparent-240 to convert my existing MP4 and inspect the delivered GIF frame by frame.` Review the exact file, including the loop seam. Fixed text layers require a suitable local font. Generation and paid retries need separate authorization.
