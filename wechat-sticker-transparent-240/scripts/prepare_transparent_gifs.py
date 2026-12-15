@@ -6,12 +6,17 @@ from __future__ import annotations
 import argparse
 from collections import deque
 import json
+import hashlib
+import math
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import shutil
 import subprocess
 
 import numpy as np
 from PIL import Image, ImageFilter
+
+from sticker_matte import edge_connected
 
 
 PROFILES = (
@@ -32,8 +37,12 @@ def run(command: list[str]) -> None:
     subprocess.run(command, check=True)
 
 
-def edge_background(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-    height, width, _ = rgb.shape
+def green_or_magenta(key):
+    red, green, blue = key
+    return green - max(red, blue) >= 100 or min(red, blue) - green >= 100
+
+
+def edge_background(rgb: np.ndarray, *, remove_chroma=False):
     border = np.concatenate(
         (
             rgb[:4].reshape(-1, 3),
@@ -51,37 +60,14 @@ def edge_background(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
         68.0,
         max(36.0, float(np.percentile(border_distance, 99)) + 24.0),
     )
-    candidate = distance <= threshold
-    background = np.zeros((height, width), dtype=bool)
-    queue: deque[tuple[int, int]] = deque()
-
-    for x in range(width):
-        for y in (0, height - 1):
-            if candidate[y, x] and not background[y, x]:
-                background[y, x] = True
-                queue.append((y, x))
-    for y in range(height):
-        for x in (0, width - 1):
-            if candidate[y, x] and not background[y, x]:
-                background[y, x] = True
-                queue.append((y, x))
-
-    while queue:
-        y, x = queue.popleft()
-        for next_y, next_x in (
-            (y - 1, x),
-            (y + 1, x),
-            (y, x - 1),
-            (y, x + 1),
-        ):
-            if (
-                0 <= next_y < height
-                and 0 <= next_x < width
-                and candidate[next_y, next_x]
-                and not background[next_y, next_x]
-            ):
-                background[next_y, next_x] = True
-                queue.append((next_y, next_x))
+    if remove_chroma:
+        # Opt in per file only. Do not infer white, black or a scene as chroma.
+        if not green_or_magenta(key) or np.mean(border_distance <= 50) < .85:
+            raise ValueError("enclosed key removal requires a consistent green or magenta screen")
+        background = distance <= threshold
+    else:
+        candidate = Image.fromarray(np.where(distance <= threshold, 255, 0).astype(np.uint8))
+        background = np.asarray(edge_connected(candidate)) > 0
 
     adjacent = np.zeros_like(background)
     adjacent[1:] |= background[:-1]
@@ -89,7 +75,7 @@ def edge_background(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     adjacent[:, 1:] |= background[:, :-1]
     adjacent[:, :-1] |= background[:, 1:]
     background |= adjacent & (distance <= threshold + 12.0)
-    return background, distance, threshold
+    return background, distance, threshold, key
 
 
 def reference_protection(reference: Path, size: int) -> np.ndarray:
@@ -102,7 +88,6 @@ def reference_protection(reference: Path, size: int) -> np.ndarray:
     rgb = array[:, :, :3].astype(np.float32)
     white_distance = np.sqrt(np.sum((rgb - 255.0) ** 2, axis=2))
     y, x = np.ogrid[:size, :size]
-    center_x = size / 2
     protection = (alpha > 8) & (
         (white_distance > 90.0)
         | (y < size * 0.25)
@@ -115,7 +100,6 @@ def reference_protection(reference: Path, size: int) -> np.ndarray:
     )
     expanded = Image.fromarray(
         np.where(protection, 255, 0).astype(np.uint8),
-        "L",
     ).filter(ImageFilter.MaxFilter(3))
     return np.asarray(expanded) > 0
 
@@ -137,8 +121,7 @@ def feather_alpha(
 ) -> np.ndarray:
     """Create a softened alpha matte from a binary edge-connected mask."""
     alpha = Image.fromarray(
-        np.where(background, 0, 255).astype(np.uint8),
-        "L",
+        np.where(background, 0, 255).astype(np.uint8)
     )
     for _ in range(max(0, edge_contract)):
         alpha = alpha.filter(ImageFilter.MinFilter(3))
@@ -178,7 +161,6 @@ def dynamic_foreground_protection(
     size = radius * 2 + 1
     expanded = Image.fromarray(
         np.where(protection, 255, 0).astype(np.uint8),
-        "L",
     ).filter(ImageFilter.MaxFilter(size))
     return np.asarray(expanded) > 0
 
@@ -193,8 +175,7 @@ def clean_dark_edge_halo(
     result = background.copy()
     for _ in range(max(0, passes)):
         adjacent = Image.fromarray(
-            np.where(result, 255, 0).astype(np.uint8),
-            "L",
+            np.where(result, 255, 0).astype(np.uint8)
         ).filter(ImageFilter.MaxFilter(3))
         near_background = np.asarray(adjacent) > 0
         result |= (~result) & near_background & (distance <= threshold)
@@ -244,7 +225,6 @@ def remove_enclosed_dark_blocks(
                     if (
                         0 <= next_y < height
                         and 0 <= next_x < width
-                        and next_y < top_limit
                         and candidate[next_y, next_x]
                         and not visited[next_y, next_x]
                     ):
@@ -268,9 +248,50 @@ def remove_enclosed_dark_blocks(
     # neighboring white outline or any other non-dark foreground detail.
     expanded = Image.fromarray(
         np.where(target, 255, 0).astype(np.uint8),
-        "L",
     ).filter(ImageFilter.MaxFilter(3))
-    return (np.asarray(expanded) > 0) & (distance <= seed_threshold + 80.0)
+    result = (np.asarray(expanded) > 0) & (distance <= seed_threshold + 80.0)
+    result[top_limit:, :] = False
+    result[:, right_limit:] = False
+    return result
+
+
+def decode_opencv(video, raw_dir, fps, size, duration, grid_cell):
+    import cv2
+    cap = cv2.VideoCapture(str(video))
+    try:
+        rate = cap.get(cv2.CAP_PROP_FPS)
+        if not cap.isOpened() or rate <= 0 or not math.isfinite(rate):
+            raise ValueError(f"cannot decode {video}")
+        current = -1
+        reported = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        if reported > 0 and reported / rate + 0.5 / rate < duration:
+            raise ValueError("source shorter than requested duration")
+        count = round(fps * duration)
+        for i in range(count):
+            wanted = int(i * rate / fps)
+            while current < wanted:
+                ok, bgr = cap.read()
+                if not ok:
+                    raise ValueError("source shorter than requested duration")
+                current += 1
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            if grid_cell is not None:
+                row, col = divmod(grid_cell, 3)
+                height, width = rgb.shape[:2]
+                if width != height:
+                    raise ValueError("3x3 master must be square")
+                cuts = [round(n * width / 3) for n in range(4)]
+                rgb = rgb[cuts[row]:cuts[row + 1], cuts[col]:cuts[col + 1]]
+            frame = Image.fromarray(rgb)
+            width, height = frame.size
+            if width != height:
+                color = tuple(int(x) for x in np.median(np.vstack((rgb[0], rgb[-1])), axis=0))
+                canvas = Image.new("RGB", (max(width, height),) * 2, color)
+                canvas.paste(frame, ((canvas.width - width) // 2, (canvas.height - height) // 2))
+                frame = canvas
+            frame.resize((size, size), Image.Resampling.LANCZOS).save(raw_dir / f"原始帧-{i+1:03d}.png")
+    finally:
+        cap.release()
 
 
 def extract_frames(
@@ -287,30 +308,42 @@ def extract_frames(
     edge_clean_threshold: float,
     edge_clean_passes: int,
     remove_dark_blocks: bool,
-) -> int:
+    backend="ffmpeg",
+    grid_cell=None,
+    remove_chroma=False,
+    padding=0,
+):
+    if grid_cell is not None:
+        import cv2
+        capture = cv2.VideoCapture(str(video))
+        cell_width = capture.get(cv2.CAP_PROP_FRAME_WIDTH) / 3
+        capture.release()
+        if cell_width <= 48:
+            raise ValueError("grid too small for 24px cell margin")
     raw_dir = frame_root / "原始帧"
     alpha_dir = frame_root / "透明帧"
-    shutil.rmtree(raw_dir, ignore_errors=True)
-    shutil.rmtree(alpha_dir, ignore_errors=True)
     raw_dir.mkdir(parents=True)
     alpha_dir.mkdir(parents=True)
 
-    run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(video),
-            "-t",
-            str(duration),
-            "-vf",
-            f"fps={fps},scale={size}:{size}:flags=lanczos",
-            str(raw_dir / "原始帧-%03d.png"),
-        ]
-    )
+    if backend == "opencv":
+        decode_opencv(video, raw_dir, fps, size, duration, grid_cell)
+    else:
+        run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(video),
+                "-t",
+                str(duration),
+                "-vf",
+                f"fps={fps},scale={size}:{size}:force_original_aspect_ratio=decrease:flags=lanczos",
+                str(raw_dir / "原始帧-%03d.png"),
+            ]
+        )
 
     protection = (
         reference_protection(reference, size)
@@ -318,9 +351,19 @@ def extract_frames(
         else None
     )
     raw_frames = sorted(raw_dir.glob("原始帧-*.png"))
+    keys = []
     for index, source in enumerate(raw_frames, 1):
-        rgb = np.asarray(Image.open(source).convert("RGB"))
-        background, distance, background_threshold = edge_background(rgb)
+        with Image.open(source) as decoded:
+            original = decoded.convert("RGB")
+        if original.size != (size, size):
+            border_pixels = np.asarray(original)
+            color = tuple(int(x) for x in np.median(np.vstack((border_pixels[0], border_pixels[-1])), axis=0))
+            canvas = Image.new("RGB", (size, size), color)
+            canvas.paste(original, ((size - original.width) // 2, (size - original.height) // 2))
+            original = canvas
+        rgb = np.asarray(original)
+        background, distance, background_threshold, key = edge_background(rgb, remove_chroma=remove_chroma)
+        keys.append(key)
         if edge_clean_threshold > 0:
             background = clean_dark_edge_halo(
                 background,
@@ -328,7 +371,8 @@ def extract_frames(
                 edge_clean_threshold,
                 edge_clean_passes,
             )
-        if remove_dark_blocks:
+        # Distance to a white key must never be interpreted as darkness.
+        if remove_dark_blocks and key.max() <= 80:
             background |= remove_enclosed_dark_blocks(
                 distance,
                 background_threshold,
@@ -337,15 +381,6 @@ def extract_frames(
             current_protection = dynamic_foreground_protection(distance)
             current_protection |= protection
             background |= (distance <= 115.0) & ~current_protection
-        border = np.concatenate(
-            (
-                rgb[:4].reshape(-1, 3),
-                rgb[-4:].reshape(-1, 3),
-                rgb[:, :4].reshape(-1, 3),
-                rgb[:, -4:].reshape(-1, 3),
-            )
-        )
-        key = np.median(border, axis=0).astype(np.float32)
         alpha = feather_alpha(background, edge_contract, edge_feather)
         if unmatte:
             rgb = unmatte_against_key(rgb, alpha, key)
@@ -353,12 +388,20 @@ def extract_frames(
             rgb = rgb.copy()
             rgb[alpha == 0] = 255
         rgba = np.dstack((rgb, alpha))
-        Image.fromarray(rgba, "RGBA").save(
+        frame = Image.fromarray(rgba)
+        if grid_cell is not None or padding:
+            pad = round(24 * size / cell_width) if grid_cell is not None else padding
+            if not 0 < 2 * pad < size:
+                raise ValueError("grid too small for 24px cell margin")
+            padded = Image.new("RGBA", (size, size))
+            padded.alpha_composite(frame.resize((size - 2*pad,) * 2, Image.Resampling.LANCZOS), (pad, pad))
+            frame = padded
+        frame.save(
             alpha_dir / f"透明帧-{index:03d}.png",
             optimize=True,
         )
     shutil.rmtree(raw_dir)
-    return len(raw_frames)
+    return len(raw_frames), np.median(keys, axis=0) if keys else None
 
 
 def encode(
@@ -408,9 +451,16 @@ def encode(
     temporary.unlink()
 
 
-def inspect_gif(path: Path) -> dict:
-    image = Image.open(path)
+def inspect_gif(path: Path, key=None) -> dict:
+    with Image.open(path) as image:
+        return inspect_frames(image, path.stat().st_size, key)
+
+
+def inspect_frames(image, byte_count, key):
+    suspected = []
+    check_screen = key is not None and green_or_magenta(key)
     initial = dict(image.info)
+    visible = set()
     durations: list[int] = []
     transparent_frames = 0
     empty_frames = 0
@@ -418,7 +468,15 @@ def inspect_gif(path: Path) -> dict:
     for index in range(image.n_frames):
         image.seek(index)
         durations.append(int(image.info.get("duration", 0)))
-        alpha = image.convert("RGBA").getchannel("A")
+        rgba = image.convert("RGBA")
+        visible.add(hashlib.sha256(rgba.convert("RGBa").tobytes()).digest())
+        if check_screen:
+            pixels_rgba = np.asarray(rgba)
+            close = np.max(np.abs(pixels_rgba[:, :, :3].astype(np.float32) - key), axis=2) <= 50
+            count = int(np.count_nonzero(close & (pixels_rgba[:, :, 3] > 0)))
+            if count:
+                suspected.append({"index": index, "pixels": count})
+        alpha = rgba.getchannel("A")
         if alpha.getextrema()[0] == 0:
             transparent_frames += 1
         if alpha.getextrema()[1] == 0:
@@ -433,16 +491,21 @@ def inspect_gif(path: Path) -> dict:
         "size": list(image.size),
         "frames": image.n_frames,
         "duration_ms": sum(durations),
+        "distinct_frames": len(visible),
         "loop": initial.get("loop"),
         "transparency": initial.get("transparency"),
         "transparent_frames": transparent_frames,
         "empty_frames": empty_frames,
         "edge_touch_frames": edge_touch_frames,
-        "bytes": path.stat().st_size,
+        "bytes": byte_count,
+        "screen_rgb": [int(v) for v in key] if check_screen else None,
+        "possible_key_residue": suspected,
     }
 
 
-def verify(info: dict, size: int, max_bytes: int) -> None:
+def verify(info: dict, size: int, max_bytes: int, duration=4) -> None:
+    if info["distinct_frames"] < 2:
+        raise ValueError("GIF has no visible animation")
     if info["size"] != [size, size]:
         raise ValueError("wrong GIF dimensions")
     if info["loop"] != 0:
@@ -457,8 +520,8 @@ def verify(info: dict, size: int, max_bytes: int) -> None:
         raise ValueError("one or more frames touch the canvas edge")
     if info["bytes"] >= max_bytes:
         raise ValueError("GIF exceeds byte limit")
-    if not 3900 <= info["duration_ms"] <= 4200:
-        raise ValueError("GIF duration is not approximately four seconds")
+    if abs(info["duration_ms"] - round(duration * 1000)) > 100:
+        raise ValueError(f"GIF duration differs from {duration}s")
 
 
 def parse_args() -> argparse.Namespace:
@@ -516,81 +579,116 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="Video stem whose small enclosed dark blocks in the top reaction area should be removed.",
     )
+    parser.add_argument("--remove-enclosed-for", action="append", default=[], metavar="STEM",
+                        help="Remove enclosed green/magenta for a reviewed video stem. Repeat per stem")
+    parser.add_argument("--padding", type=int, default=0, help="Inset the entire animation by N output pixels")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--backend", choices=["auto", "opencv", "ffmpeg"], default="auto")
+    parser.add_argument("--grid-labels", nargs=9, help="Split one reviewed 3x3 video by rows, using nine labels")
     return parser.parse_args()
+
+
+def convert(args, video, label, grid_cell, backend, frame_dest, output):
+    reference = find_reference(args.reference_dir, label)
+    with TemporaryDirectory(dir=frame_dest.parent) as tmp, TemporaryDirectory(dir=output.parent) as draft:
+        candidate = Path(draft) / "encoded.gif"
+        current_fps = None
+        for fps, colors, lossy in PROFILES:
+            if round(args.duration * fps) < 2:
+                continue
+            if fps != current_fps:
+                frame_root = Path(tmp) / f"frames-{fps}"
+                count, key = extract_frames(
+                    video, frame_root, fps, args.size, reference, label in args.remove_enclosed,
+                    args.edge_contract, args.edge_feather, args.duration, args.unmatte,
+                    args.edge_clean_threshold, args.edge_clean_passes,
+                    label in args.remove_enclosed_dark_blocks, backend, grid_cell,
+                    remove_chroma=label in args.remove_enclosed_for, padding=args.padding,
+                )
+                current_fps = fps
+                if count < 2:
+                    raise ValueError("Insufficient decoded frames")
+            alpha_dir = frame_root / "透明帧"
+            if backend == "opencv":
+                from sticker_animation import encode as pillow_encode
+                frames = []
+                for path in sorted(alpha_dir.glob("*.png")):
+                    with Image.open(path) as image:
+                        frames.append(image.convert("RGBA"))
+                ticks = round(args.duration * 100)
+                marks = [round(i * ticks / count) for i in range(count + 1)]
+                delays = [10 * (y - x) for x, y in zip(marks, marks[1:])]
+                candidate.write_bytes(pillow_encode(frames, delays, colors))
+            else:
+                encode(alpha_dir, candidate, fps, colors, lossy)
+            if candidate.stat().st_size < args.max_bytes:
+                break
+        else:
+            raise ValueError(f"{label}: no encoding profile met timing and size constraints")
+        info = inspect_gif(candidate, key)
+        verify(info, args.size, args.max_bytes, args.duration)
+        frame_root.rename(frame_dest)
+        candidate.replace(output)
+    return dict(label=label, output=str(output), backend=backend, fps=current_fps,
+                sha256=hashlib.sha256(output.read_bytes()).hexdigest(), source_frames=count,
+                enclosed_key_removal=label in args.remove_enclosed_for,
+                visual_review="pending", **info)
 
 
 def main() -> None:
     args = parse_args()
-    if not shutil.which("ffmpeg") or not shutil.which("gifsicle"):
-        raise SystemExit("ffmpeg and gifsicle are required")
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+    if not math.isfinite(args.duration) or args.duration < .2 or args.size <= 0 or args.max_bytes <= 0:
+        raise ValueError("invalid duration, size or byte limit")
+    if args.padding < 0 or 2 * args.padding >= args.size or (args.grid_labels and args.padding):
+        raise ValueError("choose a nonnegative inset below half the size, only for single-cell videos")
+    backend = args.backend
+    if backend == "auto":
+        backend = ("ffmpeg" if not args.grid_labels and shutil.which("ffmpeg") and
+                   shutil.which("gifsicle") else "opencv")
+    jobs = [(video, video.stem, None) for video in args.inputs]
+    if args.grid_labels:
+        if len(args.inputs) != 1 or backend != "opencv":
+            raise ValueError("grid requires one source and OpenCV")
+        if any("/" in label or "\\" in label or not label.strip() for label in args.grid_labels):
+            raise ValueError("use nonempty labels without path separators")
+        jobs = [(args.inputs[0], f"{i+1:02d}-{name}", i) for i, name in enumerate(args.grid_labels)]
+    if len({label.casefold() for _, label, _ in jobs}) != len(jobs):
+        raise ValueError("duplicate names")
+    selected = set(args.remove_enclosed) | set(args.remove_enclosed_dark_blocks)
+    if selected.intersection(args.remove_enclosed_for):
+        raise ValueError("do not combine key removal and other enclosed cleanup on the same video")
+    selected.update(args.remove_enclosed_for)
+    unknown = selected.difference(label for _, label, _ in jobs)
+    if unknown:
+        raise ValueError(f"unknown cleanup label(s): {', '.join(sorted(unknown))}")
+    for label in args.remove_enclosed:
+        if find_reference(args.reference_dir, label) is None:
+            raise ValueError(f"{label} needs a matching reference")
     frames_dir = args.frames_dir or args.out_dir / "透明帧"
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    results: list[dict] = []
-
-    for video in args.inputs:
+    summary = args.out_dir / "转换汇总.json"
+    if summary.exists() and not args.overwrite:
+        raise FileExistsError(summary)
+    targets = []
+    for video, label, grid_cell in jobs:
         if not video.is_file():
             raise FileNotFoundError(video)
-        label = video.stem
         output = args.out_dir / f"{label}-{args.size}x{args.size}-透明.gif"
-        if output.exists() and not args.overwrite:
-            info = inspect_gif(output)
-            verify(info, args.size, args.max_bytes)
-            results.append({"label": label, "output": str(output), **info})
-            continue
-
-        reference = find_reference(args.reference_dir, label)
-        current_fps: int | None = None
-        frame_count = 0
-        for fps, colors, lossy in PROFILES:
-            if fps != current_fps:
-                frame_count = extract_frames(
-                    video,
-                    frames_dir / label,
-                    fps,
-                    args.size,
-                    reference,
-                    label in args.remove_enclosed,
-                    args.edge_contract,
-                    args.edge_feather,
-                    args.duration,
-                    args.unmatte,
-                    args.edge_clean_threshold,
-                    args.edge_clean_passes,
-                    label in args.remove_enclosed_dark_blocks,
-                )
-                current_fps = fps
-            encode(
-                frames_dir / label / "透明帧",
-                output,
-                fps,
-                colors,
-                lossy,
-            )
-            if output.stat().st_size < args.max_bytes:
-                break
-
-        info = inspect_gif(output)
-        verify(info, args.size, args.max_bytes)
-        results.append(
-            {
-                "label": label,
-                "output": str(output),
-                "fps": current_fps,
-                "source_frames": frame_count,
-                **info,
-            }
-        )
-        print(
-            f"{output} | {info['bytes']} bytes | "
-            f"{info['frames']} frames | {info['duration_ms']} ms"
-        )
-
-    (args.out_dir / "转换汇总.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+        frame_dest = frames_dir / label
+        if frame_dest.exists() or (output.exists() and not args.overwrite):
+            raise FileExistsError(f"preserve old results, use new output and frame directories for {label}")
+        if output.resolve() in {p.resolve() for p in args.inputs}:
+            raise ValueError("output cannot replace a source")
+        targets.append((video, label, grid_cell, backend, frame_dest, output))
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for job in targets:
+        info = convert(args, *job)
+        results.append(info)
+        if info["possible_key_residue"]:
+            print(f"{info['label']}: {len(info['possible_key_residue'])} 帧存在近键色，请对照原片核实")
+        print(info["output"], info["bytes"], "bytes", info["duration_ms"], "ms")
+    summary.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

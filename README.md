@@ -1,245 +1,78 @@
-# WeChat Sticker Skills / 微信表情 Skills
+# WeChat Sticker Skills · 微信表情技能
 
-AI agent skills for creating WeChat sticker packs and platform-ready sticker assets.
+两个可独立安装的 Agent 技能，分别负责聊天表情和上架配套。脚本只在本地处理已有素材。绘制新图需要宿主提供生图能力，安装本仓库不会提交生成任务、上传素材或调用付费服务。
 
-这是一组用于制作微信表情包的 AI Agent Skills，覆盖表情生成、透明背景处理、微信开放平台配套物料制作、尺寸压缩校验，以及浅色/深色模式下的可读性检查。当前以 SKILL.md 结构组织，可被支持该结构的 agent 直接使用，也可以被其他 agent 作为流程说明和脚本资源复用。
+| 需要什么 | 使用哪个技能 | 主要产物 |
+|---|---|---|
+| 按角色参考逐张制作、续作、补图，或只做去底 | [微信表情透明 240](wechat-sticker-transparent-240/SKILL.md) | 240 和 500 透明 PNG、浅深底预览、逐图检查记录 |
+| 固定字幕、姿势图集合成、已有视频转 GIF | [动画与验收](wechat-sticker-transparent-240/references/layered-gif-workflow.md) | 独立文字层、透明 GIF、逐帧预览与播放页 |
+| 专辑上架、补件、只换图标或只写文案 | [微信表情上架配套](wechat-sticker-banner-cover-icon/SKILL.md) | 横幅、封面、50 像素图标、赞赏引导和致谢、专辑介绍及赞赏语 |
 
-## 中文说明
+## 安装
 
-### 这个仓库有什么
+从仓库根目录复制需要的完整技能目录，保留各自的 `scripts/`、`agents/` 和参考文件。两份 `sticker_matte.py` 内容相同，保证单独安装也能运行。以下是首次安装示例。更新前请核对已有目录和本地修改。
 
-本仓库包含两个 agent skill：
-
-- `wechat-sticker-transparent-240`
-- `wechat-sticker-banner-cover-icon`
-
-它们适合用在微信表情包制作流程里，尤其是：
-
-- 批量生成 16 张或更多微信静态表情。
-- 输出 `240x240` 透明 PNG。
-- 保留中文主题字、手绘动态线和表情特效。
-- 生成微信开放平台需要的横幅、封面、聊天页图标、赞赏引导图和赞赏致谢图。
-- 检查文件尺寸、Alpha 通道、透明四角、文件大小。
-- 处理“黑夜模式下看不清”的上架驳回问题。
-
-### Skill 1: `wechat-sticker-transparent-240`
-
-用于生成或处理微信表情主体图。
-
-它会：
-
-- 为每个表情单独生成图片。
-- 使用绿幕或纯色键控背景，之后本地去背景。
-- 输出 `240x240`、RGBA、透明 PNG。
-- 检查中文是否准确、主体是否完整、四角是否透明。
-- 对黑色线稿表情增加深色模式可读性检查。
-
-典型用途：
-
-```text
-使用 $wechat-sticker-transparent-240 生成这套 16 张微信表情，输出 240x240 透明 PNG，并检查深色模式可读性。
+```sh
+skills_dir="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills_dir"
+cp -R wechat-sticker-transparent-240 "$skills_dir/"
+cp -R wechat-sticker-banner-cover-icon "$skills_dir/"
 ```
 
-### Skill 2: `wechat-sticker-banner-cover-icon`
+重新加载技能或重启宿主。其他支持 `SKILL.md` 的工具可以按各自的目录约定安装。仅想运行脚本时可在仓库根目录直接使用下方命令。
 
-用于制作微信开放平台配套物料。
+在 Python 3 环境中安装所需依赖。静态 PNG 和上架配图只需 Pillow。分层文字和动画还需 NumPy。视频解码可选 OpenCV，或同时安装 FFmpeg 与支持有损压缩的 gifsicle。九宫格视频拆分需要 OpenCV。
 
-它会生成：
-
-- 详情页横幅：`750x400`
-- 表情封面：`240x240` 透明 PNG
-- 聊天页图标：`50x50` 透明 PNG
-- 赞赏引导图：`750x560`
-- 赞赏致谢图：`750x750`
-- 表情专辑介绍：80 字以内
-- 赞赏引导语：5 到 15 字
-
-典型用途：
-
-```text
-使用 $wechat-sticker-banner-cover-icon 根据这套表情制作微信开放平台配套物料，并撰写专辑介绍和赞赏引导语。
+```sh
+python3 -m pip install "Pillow>=9.1"
+# Optional for captions, animation review and MP4 input
+python3 -m pip install numpy opencv-python-headless
 ```
 
-### 安装方法
+## 让 Agent 执行
 
-如果你的 agent 环境支持 `SKILL.md` 风格的本地 skills，可以把两个 skill 文件夹复制到对应的 skills 目录。以 `~/.codex/skills` 为例：
+- `用 $wechat-sticker-transparent-240 按第一张图固定角色、第二张参考笔触。续做 4 张无字表情，先给静态图和动画提示词。`
+- `用 $wechat-sticker-transparent-240 检查现有 GIF 的手指、文字和首尾衔接，不生成新动画。`
+- `用 $wechat-sticker-banner-cover-icon 只换聊天图标，保留已定稿的封面和文案，检查 50 像素深浅底效果。`
 
-```bash
-mkdir -p ~/.codex/skills
-cp -R wechat-sticker-transparent-240 ~/.codex/skills/
-cp -R wechat-sticker-banner-cover-icon ~/.codex/skills/
+## 使用现有文件
+
+以下示例从仓库根目录运行。替换成自己的原图路径，每次使用新输出目录。
+
+```sh
+python3 wechat-sticker-transparent-240/scripts/prepare_transparent_stickers.py \
+  原图/01-收到.png 原图/02-等等.png --pack --sizes 240 500 --out-dir 成品-01
+
+python3 wechat-sticker-banner-cover-icon/scripts/prepare_wechat_assets.py \
+  --icon 原图/图标.png --cover 原图/封面.png --previews --out-dir 配套-01
+
+python3 wechat-sticker-transparent-240/scripts/prepare_transparent_gifs.py \
+  视频/01-收到.mp4 --duration 4 --out-dir 动图-01
+python3 wechat-sticker-transparent-240/scripts/sticker_animation.py review \
+  动图-01/01-收到-240x240-透明.gif --out-dir 逐帧检查-01 --duration-ms 4000
 ```
 
-如果你使用的是自定义 `CODEX_HOME`：
-
-```bash
-mkdir -p "$CODEX_HOME/skills"
-cp -R wechat-sticker-transparent-240 "$CODEX_HOME/skills/"
-cp -R wechat-sticker-banner-cover-icon "$CODEX_HOME/skills/"
-```
-
-安装后，重启你的 agent 应用，或在支持的环境里重新加载 skills。
-
-### 使用方式
-
-安装完成后，在支持 skills 的 agent 对话里直接点名 skill：
-
-```text
-[$wechat-sticker-transparent-240] 生成一套 16 张沙雕日常反应表情，输出透明 PNG。
-```
-
-```text
-[$wechat-sticker-banner-cover-icon] 基于这套表情生成横幅、封面、图标、赞赏引导图和赞赏致谢图。
-```
-
-也可以直接说需求，让支持 skill 触发的 agent 根据描述调用对应 skill：
-
-```text
-这套微信表情在黑夜模式下看不清，帮我做一个可上架的修正版。
-```
-
-### 深色模式规则
-
-微信表情上传预览和聊天页会有深色模式。透明底表情如果只是“纯黑线稿 + 透明背景”，在黑色背景下会几乎消失，容易被驳回。
-
-这两个 skills 已加入深色模式规则：
-
-- 黑色线稿角色优先处理成“白色/米白主体 + 黑色线条”。
-- 黑色中文主题字需要加贴近笔画的浅色托底。
-- 不默认使用白色方形底、云朵底或厚贴纸外圈。
-- 交付前要查看黑底预览。
-
-### 目录结构
-
-```text
-wechat-sticker-skills/
-├── README.md
-├── wechat-sticker-transparent-240/
-│   ├── SKILL.md
-│   ├── agents/openai.yaml
-│   └── scripts/prepare_transparent_stickers.py
-└── wechat-sticker-banner-cover-icon/
-    ├── SKILL.md
-    ├── agents/openai.yaml
-    └── scripts/prepare_wechat_assets.py
-```
-
-### 注意事项
-
-- 这些 skills 默认使用绿幕/纯色键控图，再本地去背景。
-- 原始图和最终透明 PNG 应分目录保存，避免覆盖。
-- 脚本会处理尺寸、Alpha、压缩和基础校验；已有 MP4 转 GIF 时默认逐帧只移除四边连通背景，最后做 1px 内缩和约 1px 羽化，不用静态参考图全局删动态前景；只有目视确认后才可按指定编号局部清理小型封闭黑块。
-- 文字准确性、角色一致性、深色模式观感仍需要人工目视复核。
+- **静态图**优先保留原生 Alpha。纯绿或品红幕默认只移除与边缘连通的底色。查看 `audit.json` 和 `previews/` 中的重复图、放大、触边、疑似残色和可读性提示。旧版不加 `--pack` 的平铺命名仍可用。
+- **封闭幕色**可能是手指间隙，也可能是绿色配饰。对照原图或原片，确认前景没有相近颜色后，才在静态或视频命令中追加 `--remove-enclosed-for 01-收到`。按文件主名指定，可重复，不能带扩展名。处理前后用不同目录。复杂实景和烘焙棋盘格需另行分离。
+- **视频**按帧保留移动前景。检查 `转换汇总.json` 的 `possible_key_residue` 和实际画面。[视频说明](wechat-sticker-transparent-240/references/animation-video-workflow.md)列出局部黑块、补边和已有参考图的处理条件。成品目标为 240×240、全帧含透明、无限循环、严格小于 500000 字节。审查绑定成品 SHA-256。播放和循环接缝需实际观看。
+- **上架配套**支持单项或组合。横幅 750×400 JPG，封面 240×240 和图标 50×50 透明 PNG，赞赏引导 750×560 JPG，致谢 750×750 JPG。专辑介绍最多 80 字，赞赏语 5–15 字。传入图片并加 `--previews` 可查看 `预览/检查.json` 和对应的双底、赞赏对照图。
+- **深色模式**下容易丢失黑色线稿。优先在角色内部做浅色填充，或仅贴字形添加薄浅色托底。检查原尺寸的表情和图标。技术通过、视觉验收、用户确认和平台审核分开记录。
 
 ## English
 
-### What This Repository Contains
+Install either or both complete skill directories into your agent's skills folder. The first shell block shows an example for Codex, including a custom `CODEX_HOME`. Reload the agent after installation. The local scripts work offline. Image generation depends on the host's actual tools and permissions.
 
-This repository contains two AI agent skills for creating WeChat sticker packs:
+- **Individual stickers** — `Use $wechat-sticker-transparent-240 to make four text-free stickers from this character reference. Export 240 and 500 px PNGs and review both light and dark backgrounds.` Use native transparency when available. The default matte protects enclosed details. The optional `--remove-enclosed-for STEM` applies only to the named green or magenta screen source after visual inspection.
+- **Animation** — `Use $wechat-sticker-transparent-240 to convert my existing MP4 and inspect the delivered GIF frame by frame.` Review the exact file, including the loop seam. Fixed text layers require a suitable local font. Generation and paid retries need separate authorization.
+- **Listing assets** — `Use $wechat-sticker-banner-cover-icon to replace only the 50 px icon and preview it at actual size.` A full set includes the banner, cover, icon, two distinct appreciation scenes and two copy fields. A partial request produces only the requested items and selected checks.
 
-- `wechat-sticker-transparent-240`
-- `wechat-sticker-banner-cover-icon`
+Use the shell examples above from the repository root. Replace the input paths and choose fresh output directories. Pillow handles static exports. NumPy is needed for captions and animation. Use OpenCV for MP4 decoding or install FFmpeg and gifsicle for the alternate encoder. Each script accepts `--help`.
 
-They are designed for practical delivery work:
+## 本地测试 · Offline tests
 
-- Generate full WeChat sticker sets.
-- Export `240x240` transparent PNG stickers.
-- Preserve Chinese sticker text and hand-drawn effects.
-- Create WeChat Open Platform supporting assets.
-- Validate dimensions, alpha channel, transparent corners, and file size.
-- Fix dark mode readability issues that may cause upload rejection.
-
-### Skill 1: `wechat-sticker-transparent-240`
-
-Use this skill to generate or process sticker images.
-
-It can:
-
-- Generate each sticker separately.
-- Use chroma-key backgrounds for reliable local background removal.
-- Export `240x240` RGBA transparent PNGs.
-- Check Chinese text, subject completeness, alpha channel, and transparent corners.
-- Improve readability for black line-art stickers in dark mode.
-
-Example:
-
-```text
-Use $wechat-sticker-transparent-240 to generate 16 WeChat stickers. Output 240x240 transparent PNGs and check dark mode readability.
+```sh
+python3 -B -m unittest discover -s wechat-sticker-transparent-240/tests
+python3 -B -m unittest discover -s wechat-sticker-banner-cover-icon/tests
 ```
 
-### Skill 2: `wechat-sticker-banner-cover-icon`
-
-Use this skill to create supporting WeChat Open Platform assets.
-
-It creates:
-
-- Detail page banner: `750x400`
-- Sticker cover: `240x240` transparent PNG
-- Chat icon: `50x50` transparent PNG
-- Appreciation guide image: `750x560`
-- Appreciation thanks image: `750x750`
-- Sticker pack description under 80 Chinese characters
-- Appreciation prompt between 5 and 15 Chinese characters
-
-Example:
-
-```text
-Use $wechat-sticker-banner-cover-icon to create the banner, cover, chat icon, appreciation guide image, appreciation thanks image, and copy for this sticker pack.
-```
-
-### Installation
-
-If your agent environment supports local `SKILL.md`-style skills, copy both skill folders into its skills directory. For example, with `~/.codex/skills`:
-
-```bash
-mkdir -p ~/.codex/skills
-cp -R wechat-sticker-transparent-240 ~/.codex/skills/
-cp -R wechat-sticker-banner-cover-icon ~/.codex/skills/
-```
-
-If you use a custom `CODEX_HOME`:
-
-```bash
-mkdir -p "$CODEX_HOME/skills"
-cp -R wechat-sticker-transparent-240 "$CODEX_HOME/skills/"
-cp -R wechat-sticker-banner-cover-icon "$CODEX_HOME/skills/"
-```
-
-Restart your agent app, or reload skills if your environment supports it.
-
-### Usage
-
-After installation, mention the skill in an agent conversation that supports skill invocation:
-
-```text
-[$wechat-sticker-transparent-240] Generate a 16-image WeChat sticker pack and export transparent PNGs.
-```
-
-```text
-[$wechat-sticker-banner-cover-icon] Create the banner, cover, icon, appreciation guide image, and appreciation thanks image for this sticker pack.
-```
-
-You can also describe the task directly:
-
-```text
-This sticker pack was rejected because it is unreadable in dark mode. Please create a dark-mode-safe version.
-```
-
-### Dark Mode Rule
-
-WeChat sticker previews and chat surfaces may use dark mode. A transparent sticker that is only black line art can disappear on a black background.
-
-These skills now follow this rule:
-
-- Prefer a white or off-white character body with black line art.
-- Add a close light backing behind black Chinese text when needed.
-- Do not default to a white rectangle, cloud-shaped backing, or heavy sticker outline.
-- Always review the result on a dark background before delivery.
-
-### Notes
-
-- These skills use chroma-key background removal instead of assuming transparent generation is reliable.
-- Source images and final transparent images should be saved separately.
-- For supplied MP4-to-GIF conversion, remove only edge-connected background per frame, then apply a one-pixel contraction and approximately one-pixel feather after the final crop; do not use a static reference as a global mask for moving foreground. Small enclosed dark blocks may be cleaned only by an explicitly selected label after visual confirmation.
-- Bundled scripts handle resizing, alpha validation, compression, and basic file checks.
-- Human review is still required for text accuracy, character consistency, and dark mode readability.
+Tests create temporary fixtures. Set `STICKER_TEST_FONT` to a local CJK font if necessary. Tests report skips when a font or the optional MP4 codec is unavailable. The tests do not call a model or submit stickers for review.

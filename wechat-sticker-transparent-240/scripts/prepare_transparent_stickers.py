@@ -1,154 +1,146 @@
 #!/usr/bin/env python3
-"""Remove a flat chroma background and make transparent sticker sizes."""
-
+"""Export one or several transparent PNG sizes from each original, without re-keying."""
 from __future__ import annotations
 
 import argparse
-import os
-import subprocess
-import tempfile
+import hashlib
+import json
+import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import unicodedata
 
-from PIL import Image
+from PIL import Image, ImageChops
 
-
-def image_has_transparency(image: Image.Image) -> bool:
-    if "A" not in image.getbands():
-        return False
-    low, high = image.getchannel("A").getextrema()
-    return low < 255 and high > 0
+from sticker_matte import check_alpha, contrast_warnings, fit_canvas, load_static, remove_key
 
 
-def remove_chroma(source: Path, output: Path, edge_contract: int) -> None:
-    codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-    helper = codex_home / "skills/.system/imagegen/scripts/remove_chroma_key.py"
-    if not helper.exists():
-        raise FileNotFoundError(f"imagegen chroma helper not found: {helper}")
-
-    command = [
-        "python3",
-        str(helper),
-        "--input",
-        str(source),
-        "--out",
-        str(output),
-        "--auto-key",
-        "border",
-        "--soft-matte",
-        "--transparent-threshold",
-        "12",
-        "--opaque-threshold",
-        "220",
-        "--despill",
-        "--force",
-    ]
-    if edge_contract:
-        command.extend(["--edge-contract", str(edge_contract)])
-    subprocess.run(command, check=True)
+def verify(path, size):
+    with Image.open(path) as image:
+        if image.format != "PNG" or image.mode != "RGBA" or image.size != (size, size):
+            raise ValueError(f"{path}: expected {size}×{size} RGBA PNG")
+        return check_alpha(image).copy()
 
 
-def fit_complete_canvas(image: Image.Image, size: int) -> Image.Image:
-    image = image.convert("RGBA")
-    scale = min(size / image.width, size / image.height)
-    resized = image.resize(
-        (
-            max(1, round(image.width * scale)),
-            max(1, round(image.height * scale)),
-        ),
-        Image.Resampling.LANCZOS,
-    )
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    position = ((size - resized.width) // 2, (size - resized.height) // 2)
-    canvas.alpha_composite(resized, position)
-    return canvas
-
-
-def verify(output: Path, size: int) -> None:
-    image = Image.open(output).convert("RGBA")
-    if image.size != (size, size):
-        raise ValueError(f"{output}: expected {size}x{size}, got {image.size}")
-
-    alpha = image.getchannel("A")
-    if alpha.getbbox() is None:
-        raise ValueError(f"{output}: no visible foreground remains")
-
-    corners = (
-        alpha.getpixel((0, 0)),
-        alpha.getpixel((size - 1, 0)),
-        alpha.getpixel((0, size - 1)),
-        alpha.getpixel((size - 1, size - 1)),
-    )
-    if any(value != 0 for value in corners):
-        raise ValueError(f"{output}: one or more corners are not transparent")
-
-
-def prepare(source: Path, output: Path, size: int, edge_contract: int) -> None:
-    if not source.is_file():
-        raise FileNotFoundError(source)
-
-    with Image.open(source) as original:
-        already_transparent = image_has_transparency(original)
-
-    with tempfile.TemporaryDirectory(prefix="wechat-sticker-") as temp_dir:
-        transparent_source = Path(temp_dir) / "transparent.png"
-        if already_transparent:
-            with Image.open(source) as image:
-                image.convert("RGBA").save(transparent_source)
-        else:
-            remove_chroma(source, transparent_source, edge_contract)
-
-        with Image.open(transparent_source) as image:
-            final = fit_complete_canvas(image, size)
-            output.parent.mkdir(parents=True, exist_ok=True)
-            final.save(output, "PNG", optimize=True, compress_level=9)
-
+def prepare(source, output, size, edge_contract):
+    """Backward-compatible single-file API."""
+    final = fit_canvas(remove_key(load_static(source), contract=edge_contract), size)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("xb") as stream:
+        final.save(stream, "PNG", optimize=True)
     verify(output, size)
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Remove a flat chroma background while preserving the complete "
-            "composition, then output transparent square PNG stickers."
-        )
-    )
-    parser.add_argument("inputs", nargs="+", type=Path, help="Input PNG files.")
+def record(image, path, source, size, seen):
+    alpha = image.getchannel("A")
+    box = alpha.getbbox()
+    digest = hashlib.sha256(image.tobytes()).hexdigest()
+    warnings = contrast_warnings(image)
+    if digest in seen:
+        warnings.append(f"与 {seen[digest]} 的像素一致")
+    seen[digest] = path.name
+    if min(box[0], box[1], size - box[2], size - box[3]) <= 1:
+        warnings.append("主体触边或接近边缘")
+    if max(box[2] - box[0], box[3] - box[1]) < .50 * size:
+        warnings.append("主体偏小，请检查留白")
+    return dict(file=str(path), source=str(source), size=size, alpha_bbox=box,
+                rgba_sha256=digest, warnings=warnings)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument(
-        "--sizes",
-        nargs="+",
-        type=int,
-        default=[240],
-        help="Output square sizes. Default: 240. Example: --sizes 240 500",
-    )
-    parser.add_argument("--edge-contract", type=int, choices=range(0, 5), default=0)
+    parser.add_argument("--sizes", nargs="+", type=int, default=[240])
+    parser.add_argument("--edge-contract", type=int, choices=range(5), default=0)
+    cleanup = parser.add_mutually_exclusive_group()
+    cleanup.add_argument("--remove-enclosed-key", action="store_true",
+                         help="Remove enclosed key color in every keyed input")
+    cleanup.add_argument("--remove-enclosed-for", action="append", metavar="STEM", default=[],
+                         help="Remove enclosed key color only for this input stem. Repeat as needed")
+    parser.add_argument("--pixel-art", action="store_true")
+    parser.add_argument("--pack", action="store_true",
+                        help="New folder with transparent-N/, native previews and audit.json")
     args = parser.parse_args()
-    if any(size <= 0 for size in args.sizes):
-        parser.error("all sizes must be positive integers")
-    args.sizes = list(dict.fromkeys(args.sizes))
-    return args
-
-
-def main() -> None:
-    args = parse_args()
-
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    for source in args.inputs:
-        for size in args.sizes:
-            stem = source.stem
-            for known_size in (240, 500):
-                suffix = f"-{known_size}"
-                if stem.endswith(suffix):
-                    stem = stem[: -len(suffix)]
-                    break
-            output = args.out_dir / f"{stem}-{size}.png"
-            prepare(source, output, size, args.edge_contract)
-            image = Image.open(output).convert("RGBA")
-            visible_bbox = image.getchannel("A").getbbox()
-            print(
-                f"{output} | {image.width}x{image.height} | "
-                f"mode=RGBA | alpha_bbox={visible_bbox}"
-            )
+    sizes = list(dict.fromkeys(args.sizes))
+    if min(sizes) <= 0:
+        parser.error("sizes must be positive")
+    target = args.out_dir
+    if args.pack and target.exists():
+        parser.error("use a new pack directory")
+    stems = [source.stem for source in args.inputs]
+    selected = set(args.remove_enclosed_for)
+    unknown = selected.difference(stems)
+    if unknown:
+        parser.error(f"unknown source stem(s): {', '.join(sorted(unknown))}")
+    if not args.pack:
+        stems = [stem[:-4] if stem.endswith(("-240", "-500")) else stem for stem in stems]
+    if len({unicodedata.normalize("NFC", stem).casefold() for stem in stems}) != len(stems):
+        parser.error("duplicate output names")
+    preview_size = 240 if 240 in sizes else min(sizes)
+    cols = min(4, len(stems))
+    step = min(preview_size, 500) + 12
+    dims = (cols * step + 12, math.ceil(len(stems) / cols) * step + 12)
+    sheets = {}
+    if args.pack:
+        sheets = {name: Image.new("RGB", dims, color)
+                  for name, color in (("浅色", "#f5f5f5"), ("深色", "#191919"))}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    rows, seen, files = [], {}, []
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp) / "output"
+        for i, (source, stem) in enumerate(zip(args.inputs, stems)):
+            try:
+                original = load_static(source)
+                enclosed = args.remove_enclosed_key or source.stem in selected
+                transparent = remove_key(original, enclosed=enclosed, contract=args.edge_contract)
+            except (ValueError, OSError) as exc:
+                parser.error(f"{source}: {exc}")
+            for size in sizes:
+                rel = Path(f"transparent-{size}/{stem}.png" if args.pack else f"{stem}-{size}.png")
+                if (target / rel).exists():
+                    parser.error(f"refusing to replace {target / rel}")
+                path = stage / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                final = fit_canvas(transparent, size, args.pixel_art)
+                final.save(path, "PNG", optimize=True)
+                decoded = verify(path, size)
+                row = record(decoded, rel, source, size, seen)
+                row.update(bytes=path.stat().st_size, source_size=original.size,
+                           alpha_source="native" if original.getchannel("A").getextrema()[0] < 255 else "key")
+                if row["alpha_source"] == "key":
+                    row["enclosed_key_removal"] = enclosed
+                    key = original.getpixel((0, 0))[:3]
+                    diff = ImageChops.difference(decoded.convert("RGB"), Image.new("RGB", decoded.size, key))
+                    r, green, blue = diff.split()
+                    near = ImageChops.lighter(ImageChops.lighter(r, green), blue)
+                    residual = ImageChops.multiply(near.point(lambda x: 255 if x <= 42 else 0),
+                                                   decoded.getchannel("A").point(lambda x: 255 if x >= 64 else 0))
+                    row["key_like_pixels"] = residual.histogram()[255]
+                    if row["key_like_pixels"]:
+                        row["warnings"].append(f"疑似封闭键色 {row['key_like_pixels']} 像素，请对照原图")
+                if max(original.size) < size:
+                    row["warnings"].append("源图小于输出尺寸，存在放大")
+                rows.append(row)
+                files.append(rel)
+                if size == preview_size and sheets:
+                    decoded.thumbnail((step - 12, step - 12))
+                    for sheet in sheets.values():
+                        sheet.paste(decoded, (12 + i % cols * step, 12 + i // cols * step), decoded)
+        if args.pack:
+            (stage / "previews").mkdir()
+            for name, sheet in sheets.items():
+                sheet.save(stage / "previews" / f"{name}底总览.png")
+            report = dict(files=rows, technical_status="passed", visual_review="pending",
+                          user_acceptance="pending", platform_acceptance="not_checked")
+            (stage / "audit.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            stage.rename(target)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            for rel in files:
+                (stage / rel).rename(target / rel)
+    for row in rows:
+        print(target / row["file"], row["alpha_bbox"], *row["warnings"])
 
 
 if __name__ == "__main__":
